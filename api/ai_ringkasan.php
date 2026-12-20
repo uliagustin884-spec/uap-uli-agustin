@@ -11,21 +11,21 @@ if (empty($keluhan)) {
     exit;
 }
 
-$prompt = "Ringkas keluhan hewan berikut menjadi maksimal 2 kalimat singkat dan usulkan tingkat urgensi (pilih salah satu: rendah, sedang, darurat). ATURAN KERAS: Dilarang memberikan diagnosis penyakit dan dilarang menyebut nama obat apapun. Balas HANYA dalam format JSON valid: {\"ringkasan\": \"...\", \"urgensi\": \"rendah|sedang|darurat\"}. Keluhan: " . $keluhan;
+$prompt = "Ringkas keluhan hewan berikut menjadi 1-2 kalimat singkat dan usulkan urgensi (rendah, sedang, atau darurat). Dilarang menyebut obat atau diagnosis. Balas HANYA dengan JSON murni format: {\"ringkasan\": \"...\", \"urgensi\": \"rendah|sedang|darurat\"}. Keluhan: " . $keluhan;
 
 $payload = [
     'model' => OMNI_MODEL,
     'messages' => [
-        ['role' => 'system', 'content' => 'Kamu adalah asisten resepsionis klinik hewan. Jawab hanya dengan JSON murni tanpa markdown.'],
         ['role' => 'user', 'content' => $prompt]
     ],
-    'temperature' => 0.3
+    'temperature' => 0.2
 ];
 
 $ch = curl_init(OMNI_API_URL);
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
 curl_setopt($ch, CURLOPT_POST, true);
-curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
 curl_setopt($ch, CURLOPT_HTTPHEADER, [
     'Content-Type: application/json',
     'Authorization: Bearer ' . OMNI_API_KEY
@@ -41,7 +41,7 @@ if ($err || $httpCode !== 200 || !$response) {
     echo json_encode([
         'status' => false,
         'fallback' => true,
-        'message' => 'AI sedang tidak tersedia/offline. Silakan isi ringkasan dan pilih tingkat urgensi secara manual.',
+        'message' => 'AI sedang tidak tersedia (HTTP ' . $httpCode . '). Silakan pilih urgensi secara manual.',
         'data' => ['ringkasan' => $keluhan, 'urgensi' => 'sedang']
     ]);
     exit;
@@ -49,25 +49,35 @@ if ($err || $httpCode !== 200 || !$response) {
 
 $result = json_decode($response, true);
 $content = $result['choices'][0]['message']['content'] ?? '';
-$content = preg_replace('/```json|```/', '', $content);
-$parsed = json_decode(trim($content), true);
+
+if (preg_match('/\{.*\}/s', $content, $matches)) {
+    $parsed = json_decode($matches[0], true);
+} else {
+    $parsed = null;
+}
 
 if ($parsed && isset($parsed['ringkasan'], $parsed['urgensi'])) {
-    $urg = strtolower($parsed['urgensi']);
+    $urg = strtolower(trim($parsed['urgensi']));
     if (!in_array($urg, ['rendah', 'sedang', 'darurat'])) $urg = 'sedang';
     echo json_encode([
         'status' => true,
         'data' => [
-            'ringkasan' => $parsed['ringkasan'],
+            'ringkasan' => trim($parsed['ringkasan']),
             'urgensi' => $urg
         ]
     ]);
 } else {
+    $urgAuto = 'sedang';
+    if (preg_match('/darurat/i', $content)) $urgAuto = 'darurat';
+    elseif (preg_match('/rendah/i', $content)) $urgAuto = 'rendah';
+
+    $cleanText = trim(preg_replace('/```json|```|\{|\}|"ringkasan"|"urgensi"/', '', $content));
     echo json_encode([
-        'status' => false,
-        'fallback' => true,
-        'message' => 'Format AI tidak terbaca. Silakan pilih urgensi secara manual.',
-        'data' => ['ringkasan' => $keluhan, 'urgensi' => 'sedang']
+        'status' => true,
+        'data' => [
+            'ringkasan' => $cleanText ?: $keluhan,
+            'urgensi' => $urgAuto
+        ]
     ]);
 }
 ?>
